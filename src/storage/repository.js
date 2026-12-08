@@ -16,7 +16,10 @@ function validate(c,rows){
     if(c==='offers'&&(typeof x.trip!=='string'||!x.trip.trim()||typeof x.supplier!=='string'||!x.supplier.trim()||!['number','string'].includes(typeof x.cost)||String(x.cost).trim()===''||!Number.isFinite(Number(x.cost))||Number(x.cost)<0))throw new Error('Invalid offer');
   }
 }
-function wrap(c,x){return {collection:c,id:x.id,customer:normalize(x.customer),destination:normalize(x.destination),value:x}}
+function wrap(c,x,order=0){return {collection:c,id:x.id,order,customer:normalize(x.customer),destination:normalize(x.destination),value:x}}
+const ordered=rows=>rows.sort((a,b)=>(a.order??0)-(b.order??0)||a.id.localeCompare(b.id)).map(x=>x.value);
+async function bump(meta){const revision=(await req(meta.get('revision'))||0)+1;meta.put(revision,'revision');return revision;}
+async function assertRevision(meta,expected){const current=await req(meta.get('revision'))||0;if(expected!==undefined&&current!==expected)throw new Error('Database changed in another tab; reload before saving');}
 export async function openRepository({name='opentravel-crm-v2'}={}){
   const opening=indexedDB.open(name,1);
   opening.onupgradeneeded=()=>{const db=opening.result;const s=db.createObjectStore('records',{keyPath:['collection','id']});s.createIndex('collection','collection');s.createIndex('customer',['collection','customer']);s.createIndex('destination',['collection','destination']);db.createObjectStore('meta')};
@@ -38,28 +41,31 @@ export async function openRepository({name='opentravel-crm-v2'}={}){
         const source={};
         for(const c of collections){const raw=storage.getItem(LEGACY_KEYS[c]);source[c]=raw===null?[]:JSON.parse(raw);validate(c,source[c])}
         if(await req(s.count()))throw new Error('Destination is not empty; refusing to overwrite');
-        for(const c of collections)for(const x of source[c])s.add(wrap(c,x));
+        for(const c of collections){source[c].forEach((x,i)=>s.add(wrap(c,x,i)));meta.put(source[c].length,'next:'+c)}
+        await bump(meta);
         meta.put({version:1,counts:Object.fromEntries(collections.map(c=>[c,source[c].length]))},'legacyImported');
         return {migrated:true,counts:Object.fromEntries(collections.map(c=>[c,source[c].length]))};
       });
     },
-    async list(c){check(c);return transact(['records'],'readonly',async t=>(await req(t.objectStore('records').index('collection').getAll(c))).map(x=>x.value))},
+    async list(c){check(c);return transact(['records'],'readonly',async t=>ordered(await req(t.objectStore('records').index('collection').getAll(c))))},
     async count(c){check(c);return transact(['records'],'readonly',t=>req(t.objectStore('records').index('collection').count(c)))},
     async get(c,id){check(c);return transact(['records'],'readonly',async t=>(await req(t.objectStore('records').get([c,id])))?.value)},
-    async put(c,x){validate(c,[x]);return transact(['records'],'readwrite',t=>req(t.objectStore('records').put(wrap(c,x))))},
-    async remove(c,id){check(c);return transact(['records'],'readwrite',t=>req(t.objectStore('records').delete([c,id])))},
+    async put(c,x){validate(c,[x]);return transact(['records','meta'],'readwrite',async t=>{const s=t.objectStore('records'),m=t.objectStore('meta'),old=await req(s.get([c,x.id]));let order=old?.order;if(order===undefined){order=await req(m.get('next:'+c))||0;m.put(order+1,'next:'+c)}s.put(wrap(c,x,order));await bump(m)})},
+    async remove(c,id){check(c);return transact(['records','meta'],'readwrite',async t=>{t.objectStore('records').delete([c,id]);await bump(t.objectStore('meta'))})},
+    async commitChanges(c,{upserts=[],deletes=[],expectedRevision}){validate(c,upserts);return transact(['records','meta'],'readwrite',async t=>{const s=t.objectStore('records'),m=t.objectStore('meta');await assertRevision(m,expectedRevision);let next=await req(m.get('next:'+c))||0;for(const id of deletes)s.delete([c,id]);for(const x of upserts){const old=await req(s.get([c,x.id]));s.put(wrap(c,x,old?.order??next++))}m.put(next,'next:'+c);return bump(m)})},
     async searchExact(field,value,{limit=100}={}){
       if(!['customer','destination'].includes(field)||!Number.isInteger(limit)||limit<1||limit>1000)throw new Error('Invalid search');
       return transact(['records'],'readonly',async t=>(await req(t.objectStore('records').index(field).getAll(IDBKeyRange.only(['enquiries',normalize(value)]),limit))).map(x=>x.value));
     },
-    async snapshot(){return transact(['records'],'readonly',async t=>{const s=t.objectStore('records').index('collection');const pairs=await Promise.all(collections.map(async c=>[c,(await req(s.getAll(c))).map(x=>x.value)]));return {version:1,...Object.fromEntries(pairs)}})},
-    async restore(snapshot){
+    async snapshotWithRevision(){return transact(['records','meta'],'readonly',async t=>{const s=t.objectStore('records').index('collection');const [pairs,revision]=await Promise.all([Promise.all(collections.map(async c=>[c,ordered(await req(s.getAll(c)))])),req(t.objectStore('meta').get('revision'))]);return {snapshot:{version:1,...Object.fromEntries(pairs)},revision:revision||0}})},
+    async snapshot(){return (await this.snapshotWithRevision()).snapshot},
+    async restore(snapshot,{expectedRevision}={}){
       if(!snapshot||snapshot.version!==1)throw new Error('Unsupported backup version');
       for(const c of collections)validate(c,c==='offers'&&snapshot[c]===undefined?[]:snapshot[c]);
-      return transact(['records','meta'],'readwrite',t=>{
-        const s=t.objectStore('records');s.clear();
-        for(const c of collections)for(const x of snapshot[c]||[])s.add(wrap(c,x));
-        t.objectStore('meta').put({version:1,restored:true},'legacyImported');
+      return transact(['records','meta'],'readwrite',async t=>{
+        const s=t.objectStore('records'),m=t.objectStore('meta');await assertRevision(m,expectedRevision);s.clear();
+        for(const c of collections){const rows=snapshot[c]||[];rows.forEach((x,i)=>s.add(wrap(c,x,i)));m.put(rows.length,'next:'+c)}
+        m.put({version:1,restored:true},'legacyImported');return bump(m);
       });
     }
   };
