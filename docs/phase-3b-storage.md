@@ -1,0 +1,9 @@
+# Phase 3B: zero-cost storage migration
+
+Approved direction: no paid services or mandatory paid dependencies. Native IndexedDB first; PostgreSQL self-hosted later. No purchase without explicit approval. Existing live main and v0.4-preview remain unchanged.
+
+Implemented standalone repository at src/storage/repository.js: per-record keys, exact normalized customer/destination indexes, read/write transactions, strict legacy validation, one-time migration marker, legacy source retained, snapshot and atomic restore. Migration rejects invalid records and nonempty unmarked destination rather than silently overwrite. Backup version 1 compatible. No automatic UI migration yet. Exact indexed search is not equivalent to current substring UI search; preserve UI behavior during integration. Key order is not original insertion order; explicitly define ordering during UI integration. Referential integrity, concurrency policy, browser persistence/eviction, access controls and security remain future gates. No real customer data.
+
+Tests: four new repository scenarios per engine, including 50k realistic records with indexed lookup, edit, delete, backup and recovery; migration idempotence and invalid migration/restore. Existing 16 application scenarios remain. CI configured for 60 executions; results not yet certified at time of writing. Verify artifacts and current workflow before integration.
+
+Next: integrate async repository behind application interface, update test fixtures and quota simulation, preserve all original workflows, validate ordering and search behavior, support large backup file import with explicit bounds, test transaction abort and multi-tab behavior, benchmark full UI on 50k records. Firefox reload target remains 200ms; actual device tests pending. Do not label Phase 3 complete based on repository-only tests.
