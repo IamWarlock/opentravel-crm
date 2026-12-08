@@ -18,6 +18,8 @@ function validate(c,rows){
 }
 function wrap(c,x,order=0){return {collection:c,id:x.id,order,customer:normalize(x.customer),destination:normalize(x.destination),value:x}}
 const ordered=rows=>rows.sort((a,b)=>(a.order??0)-(b.order??0)||a.id.localeCompare(b.id)).map(x=>x.value);
+// Insert in primary-key order to reduce random B-tree writes; retain original display order.
+function insertOrdered(store,c,rows){const records=rows.map((x,i)=>wrap(c,x,i));records.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);for(const record of records)store.add(record)}
 async function bump(meta){const revision=(await req(meta.get('revision'))||0)+1;meta.put(revision,'revision');return revision;}
 async function assertRevision(meta,expected){const current=await req(meta.get('revision'))||0;if(expected!==undefined&&current!==expected)throw new Error('Database changed in another tab; reload before saving');}
 export async function openRepository({name='opentravel-crm-v2'}={}){
@@ -41,7 +43,7 @@ export async function openRepository({name='opentravel-crm-v2'}={}){
         const source={};
         for(const c of collections){const raw=storage.getItem(LEGACY_KEYS[c]);source[c]=raw===null?[]:JSON.parse(raw);validate(c,source[c])}
         if(await req(s.count()))throw new Error('Destination is not empty; refusing to overwrite');
-        for(const c of collections){source[c].forEach((x,i)=>s.add(wrap(c,x,i)));meta.put(source[c].length,'next:'+c)}
+        for(const c of collections){insertOrdered(s,c,source[c]);meta.put(source[c].length,'next:'+c)}
         await bump(meta);
         meta.put({version:1,counts:Object.fromEntries(collections.map(c=>[c,source[c].length]))},'legacyImported');
         return {migrated:true,counts:Object.fromEntries(collections.map(c=>[c,source[c].length]))};
@@ -64,7 +66,7 @@ export async function openRepository({name='opentravel-crm-v2'}={}){
       for(const c of collections)validate(c,c==='offers'&&snapshot[c]===undefined?[]:snapshot[c]);
       return transact(['records','meta'],'readwrite',async t=>{
         const s=t.objectStore('records'),m=t.objectStore('meta');await assertRevision(m,expectedRevision);s.clear();
-        for(const c of collections){const rows=snapshot[c]||[];rows.forEach((x,i)=>s.add(wrap(c,x,i)));m.put(rows.length,'next:'+c)}
+        for(const c of collections){const rows=snapshot[c]||[];insertOrdered(s,c,rows);m.put(rows.length,'next:'+c)}
         m.put({version:1,restored:true},'legacyImported');return bump(m);
       });
     }
