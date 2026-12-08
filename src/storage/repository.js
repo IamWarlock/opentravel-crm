@@ -59,7 +59,7 @@ export async function openRepository({name='opentravel-crm-v2'}={}){
       if(!['customer','destination'].includes(field)||!Number.isInteger(limit)||limit<1||limit>1000)throw new Error('Invalid search');
       return transact(['records'],'readonly',async t=>(await req(t.objectStore('records').index(field).getAll(IDBKeyRange.only(['enquiries',normalize(value)]),limit))).map(x=>x.value));
     },
-    async snapshotWithRevision(){return transact(['records','meta'],'readonly',async t=>{const s=t.objectStore('records').index('collection');const [pairs,revision]=await Promise.all([Promise.all(collections.map(async c=>[c,ordered(await req(s.getAll(c)))])),req(t.objectStore('meta').get('revision'))]);return {snapshot:{version:1,...Object.fromEntries(pairs)},revision:revision||0}})},
+    async snapshotWithRevision(){return transact(['records','meta'],'readonly',async t=>{const [rows,revision]=await Promise.all([req(t.objectStore('records').getAll()),req(t.objectStore('meta').get('revision'))]);const grouped=Object.fromEntries(collections.map(c=>[c,[]]));for(const row of rows){if(!Object.hasOwn(grouped,row.collection))throw new Error('Unknown stored collection');grouped[row.collection].push(row)}return {snapshot:{version:1,...Object.fromEntries(collections.map(c=>[c,ordered(grouped[c])]))},revision:revision||0}})},
     async snapshot(){return (await this.snapshotWithRevision()).snapshot},
     async restore(snapshot,{expectedRevision}={}){
       if(!snapshot||snapshot.version!==1)throw new Error('Unsupported backup version');
