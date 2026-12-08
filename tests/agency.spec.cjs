@@ -58,10 +58,10 @@ test('phase3 storage failure preserves existing enquiry',async({page})=>{
 });
 test('phase3 repeated mobile navigation and resource bounds',async({page,browserName,context})=>{
   test.setTimeout(90000);await page.setViewportSize({width:360,height:800});
-  if(browserName==='chromium'){const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});}
+  let cdp=null;if(browserName==='chromium'){cdp=await context.newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});}
   await page.evaluate(()=>localStorage.setItem('opentravel.crm.v1',JSON.stringify(Array.from({length:1000},(_,i)=>({id:String(i),customer:'Mobile '+i,destination:'Goa',stage:'New',value:100})))));
   await page.reload();const counts=[];
-  for(let i=0;i<6;i++){await page.getByRole('link',{name:'Enquiries'}).click();await expect(page.locator('#rows tr')).toHaveCount(50);await page.getByRole('link',{name:'Compare offers'}).click();await expect(page.locator('#offerFilter option')).toHaveCount(100);await page.getByRole('link',{name:'Overview'}).click();counts.push(await page.evaluate(()=>({nodes:document.querySelectorAll('*').length,measures:performance.getEntriesByType('measure').filter(e=>e.name.startsWith('crm:')).length,width:document.documentElement.scrollWidth}))); }
+  for(let i=0;i<6;i++){await page.getByRole('link',{name:'Enquiries'}).click();await expect(page.locator('#rows tr')).toHaveCount(50);await page.getByRole('link',{name:'Compare offers'}).click();await expect(page.locator('#offerFilter option')).toHaveCount(100);await page.getByRole('link',{name:'Overview'}).click();const sample=await page.evaluate(()=>({nodes:document.querySelectorAll('*').length,measures:performance.getEntriesByType('measure').filter(e=>e.name.startsWith('crm:')).length,width:document.documentElement.scrollWidth}));if(cdp){await cdp.send('HeapProfiler.collectGarbage');sample.heap=(await cdp.send('Runtime.getHeapUsage')).usedSize;}counts.push(sample); }
   expect(counts.every(x=>x.width<=360&&x.measures<=4)).toBe(true);expect(counts[counts.length-1].nodes).toBe(counts[0].nodes);
   console.log('PHASE3_RESOURCE '+JSON.stringify({browserName,throttle:browserName==='chromium'?4:1,counts}));
 });
