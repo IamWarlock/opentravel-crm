@@ -26,4 +26,19 @@ jobs:
           done
           cat /tmp/server.log
           exit 1
-      - run: npx playwright test tests/agency.spec.cjs --workers=1 --browser=${{ matrix.browser }}
+      - name: Browser regression and performance tests
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: results.json
+        run: npx playwright test tests/agency.spec.cjs --workers=1 --browser=${{ matrix.browser }} --reporter=line,json
+      - name: Evaluate performance targets
+        if: always()
+        run: node scripts/phase3-report.cjs results.json
+      - name: Preserve benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase3-${{ matrix.browser }}
+          path: |
+            results.json
+            phase3-report.json
+          if-no-files-found: warn
