@@ -18,3 +18,50 @@ test('fractional costing and stale preview invalidation',async({page})=>{await p
 test('repeatable 10k performance samples and dashboard consistency',async({page})=>{await page.evaluate(()=>localStorage.setItem('opentravel.crm.v1',JSON.stringify(Array.from({length:10000},(_,i)=>({id:String(i),customer:'Benchmark '+i,destination:'Goa',stage:i%2?'Confirmed':'New',value:100})))));const reload=[],search=[];for(let i=0;i<5;i++){let t=Date.now();await page.reload();await page.getByRole('link',{name:'Enquiries'}).click();await expect(page.locator('#rows tr')).toHaveCount(50);reload.push(Date.now()-t);t=Date.now();await page.locator('#search').fill('Benchmark 9999');await expect(page.locator('#rows tr')).toHaveCount(1);search.push(Date.now()-t);await page.locator('#search').fill('');await page.getByRole('link',{name:'Overview'}).click();await expect(page.locator('#metrics')).toContainText('5000');}const stats=a=>{const sorted=[...a].sort((a,b)=>a-b);return {samples:a,median:sorted[2],max:sorted[4]}};console.log('PERF_REPEAT',JSON.stringify({reload:stats(reload),search:stats(search)}));});
 
 test('comparison workspace bounds options and finds last of 10000 enquiries',async({page})=>{await page.evaluate(()=>localStorage.setItem('opentravel.crm.v1',JSON.stringify(Array.from({length:10000},(_,i)=>({id:String(i),customer:'Compare '+i,destination:'Goa',stage:'New',value:0})))));await page.reload();await expect(page.locator('#offerFilter option')).toHaveCount(0);const start=Date.now();await page.getByRole('link',{name:'Compare offers'}).click();await expect(page.locator('#offerFilter option')).toHaveCount(100);console.log('COMPARE_OPEN_MS',Date.now()-start);const t=Date.now();await page.locator('#offerTripSearch').fill('Compare 9999');await expect(page.locator('#offerFilter option[value="9999"]')).toHaveCount(1);await page.locator('#offerFilter').selectOption('9999');await page.locator('#offerForm [name=trip]').selectOption('9999');console.log('COMPARE_SEARCH_MS',Date.now()-t);await page.locator('#offerTripSearch').fill('');await expect(page.locator('#offerFilter')).toHaveValue('9999');await expect(page.locator('#offerFilter option')).toHaveCount(101);});
+
+const statsPhase3=a=>{const sorted=[...a].sort((a,b)=>a-b);return {samples:a,median:sorted[Math.floor(sorted.length/2)],p95:sorted[Math.ceil(sorted.length*.95)-1]}};
+test('phase3 repeated comparison and application timing profile',async({page,browserName})=>{
+  test.setTimeout(90000);
+  await page.evaluate(()=>localStorage.setItem('opentravel.crm.v1',JSON.stringify(Array.from({length:10000},(_,i)=>({id:String(i),customer:'Profile '+i,destination:'Goa',stage:'New',value:100})))));
+  const reload=[],open=[],search=[],app=[];
+  for(let i=0;i<5;i++){
+    let t=performance.now();await page.reload();await page.getByRole('link',{name:'Enquiries'}).click();await expect(page.locator('#rows tr')).toHaveCount(50);reload.push(performance.now()-t);
+    app.push(await page.evaluate(()=>({measures:Object.fromEntries(performance.getEntriesByType('measure').filter(e=>e.name.startsWith('crm:')).map(e=>[e.name,e.duration])),navigation:performance.getEntriesByType('navigation')[0]?.duration})));
+    t=performance.now();await page.getByRole('link',{name:'Compare offers'}).click();await expect(page.locator('#offerFilter option')).toHaveCount(100);open.push(performance.now()-t);
+    t=performance.now();await page.locator('#offerTripSearch').fill('Profile 9999');await expect(page.locator('#offerFilter option[value="9999"]')).toHaveCount(1);search.push(performance.now()-t);
+    await page.locator('#offerTripSearch').fill('no matching enquiry');await expect(page.locator('#offerTripCount')).toContainText('0 matching enquiries');
+    await page.locator('#offerTripSearch').fill('');await page.getByRole('link',{name:'Overview'}).click();
+  }
+  const result={browserName,reload:statsPhase3(reload),comparisonOpen:statsPhase3(open),comparisonSearch:statsPhase3(search),app};
+  console.log('PHASE3_PROFILE '+JSON.stringify(result));
+  expect(result.comparisonOpen.median).toBeLessThan(1000);
+  expect(result.comparisonSearch.median).toBeLessThan(1000);
+});
+test('phase3 realistic scale and browser quota behavior',async({page,browserName})=>{
+  test.setTimeout(90000);
+  let last=0;
+  for(const n of [1000,10000,25000,50000]){
+    const stored=await page.evaluate(n=>{const key='opentravel.crm.v1',old=localStorage.getItem(key);const json=JSON.stringify(Array.from({length:n},(_,i)=>({id:'scale-'+i,customer:'Fictional family '+i,destination:'Kerala',type:'B2C',stage:i%2?'New':'Confirmed',value:45000,adults:2,children:1,source:'Other',travel:'2027-03-01',followup:'2027-01-01',notes:'Family package with transfers and breakfast',contact:'fictional@example.invalid'})));let t=performance.now();try{localStorage.setItem(key,json);return {ok:true,chars:json.length,writeMs:performance.now()-t}}catch(e){return {ok:false,chars:json.length,error:e.name,unchanged:localStorage.getItem(key)===old}}},n);
+    if(!stored.ok){expect(stored.unchanged).toBe(true);console.log('PHASE3_SCALE '+JSON.stringify({browserName,n,...stored,last}));continue}
+    last=n;let t=performance.now();await page.reload();await page.getByRole('link',{name:'Enquiries'}).click();await expect(page.locator('#rows tr')).toHaveCount(50);const reloadMs=performance.now()-t;
+    t=performance.now();await page.locator('#search').fill('Fictional family '+(n-1));await expect(page.locator('#rows tr')).toHaveCount(1);const searchMs=performance.now()-t;
+    await page.getByRole('button',{name:'Edit',exact:true}).click();await page.locator('[name=destination]').fill('Goa');await page.getByRole('button',{name:'Save enquiry'}).click();await expect(page.locator('#rows')).toContainText('Goa');
+    console.log('PHASE3_SCALE '+JSON.stringify({browserName,n,...stored,reloadMs,searchMs}));
+  }
+  expect(last).toBeGreaterThanOrEqual(10000);
+});
+test('phase3 storage failure preserves existing enquiry',async({page})=>{
+  await page.getByRole('link',{name:'Enquiries'}).click();await page.locator('[name=customer]').fill('Original');await page.locator('[name=destination]').fill('Goa');await page.getByRole('button',{name:'Save enquiry'}).click();
+  const before=await page.evaluate(()=>localStorage.getItem('opentravel.crm.v1'));
+  await page.evaluate(()=>{const real=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='opentravel.crm.v1')throw new DOMException('Simulated quota','QuotaExceededError');return real.call(this,k,v)}});
+  await page.locator('[name=customer]').fill('Unsaved');await page.locator('[name=destination]').fill('Kerala');await page.getByRole('button',{name:'Save enquiry'}).click();await expect(page.locator('#notice')).toContainText('Could not save');await expect(page.locator('#rows')).toContainText('Original');await expect(page.locator('#rows')).not.toContainText('Unsaved');expect(await page.evaluate(()=>localStorage.getItem('opentravel.crm.v1'))).toBe(before);
+});
+test('phase3 repeated mobile navigation and resource bounds',async({page,browserName,context})=>{
+  test.setTimeout(90000);await page.setViewportSize({width:360,height:800});
+  if(browserName==='chromium'){const cdp=await context.newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:4});}
+  await page.evaluate(()=>localStorage.setItem('opentravel.crm.v1',JSON.stringify(Array.from({length:1000},(_,i)=>({id:String(i),customer:'Mobile '+i,destination:'Goa',stage:'New',value:100})))));
+  await page.reload();const counts=[];
+  for(let i=0;i<6;i++){await page.getByRole('link',{name:'Enquiries'}).click();await expect(page.locator('#rows tr')).toHaveCount(50);await page.getByRole('link',{name:'Compare offers'}).click();await expect(page.locator('#offerFilter option')).toHaveCount(100);await page.getByRole('link',{name:'Overview'}).click();counts.push(await page.evaluate(()=>({nodes:document.querySelectorAll('*').length,measures:performance.getEntriesByType('measure').filter(e=>e.name.startsWith('crm:')).length,width:document.documentElement.scrollWidth}))); }
+  expect(counts.every(x=>x.width<=360&&x.measures<=4)).toBe(true);expect(counts[counts.length-1].nodes).toBe(counts[0].nodes);
+  console.log('PHASE3_RESOURCE '+JSON.stringify({browserName,throttle:browserName==='chromium'?4:1,counts}));
+});
